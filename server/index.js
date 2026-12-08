@@ -401,5 +401,8 @@ io.on("connection", (socket) => {
   });
 });
 
-const PORT = process.env.PORT || 3001;
-server.listen(PORT, () => console.log(`🎭 Mafia server running on port ${PORT}`));
+const PORT = process.env.PORT || process.env.SERVER_PORT || 3001;
+
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`🎭 Mafia server running on port ${PORT}`);
+});
