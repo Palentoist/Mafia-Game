@@ -1,0 +1,21 @@
+
+node_modules/
+client/node_modules/
+server/node_modules/
+dist/
+.env
+
+# Dependencies
+node_modules/
+client/node_modules/
+server/node_modules/
+
+# Build output
+dist/
+client/dist/
+server/dist/
+
+# Environment files
+.env
+.env.*
+!.env.example
