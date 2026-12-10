@@ -72,16 +72,21 @@ function CreateRoomScreen({ onBack }) {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const handleCreate = () => {
-    if (!name.trim()) return setError("Enter your name to continue.");
-    setLoading(true);
+  useEffect(() => {
     const s = getSocket();
-    s.connect();
-    s.emit("create_room", { playerName: name.trim() });
-    s.once("error", (e) => {
+    const onErr = (e) => {
       setError(e.message);
       setLoading(false);
-    });
+    };
+    s.on("error", onErr);
+    return () => s.off("error", onErr);
+  }, []);
+
+  const handleCreate = () => {
+    if (!name.trim()) return setError("Enter your name to continue.");
+    setError("");
+    setLoading(true);
+    getSocket().emit("create_room", { playerName: name.trim() });
   };
 
   return (
@@ -121,19 +126,14 @@ function JoinRoomScreen({ onBack }) {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const handleJoin = () => {
+   const handleJoin = () => {
     if (!name.trim()) return setError("Enter your name.");
     if (!roomId.trim()) return setError("Enter the room code.");
+    setError("");
     setLoading(true);
-    const s = getSocket();
-    s.connect();
-    s.emit("join_room", {
+    getSocket().emit("join_room", {
       playerName: name.trim(),
       roomId: roomId.trim().toUpperCase(),
-    });
-    s.once("error", (e) => {
-      setError(e.message);
-      setLoading(false);
     });
   };
 
@@ -580,7 +580,7 @@ function ChatSidebar({ state, myId }) {
 }
 
 function DiscussionScreen({ state, myId }) {
-  const { players, round, discussionEndTime, dayVotes } = state;
+  const { players, round, discussionRemainingMs, _receivedAt, dayVotes } = state;
   const alivePlayers = players.filter((p) => p.isAlive);
   const me = players.find((p) => p.id === myId);
   const myVote = dayVotes?.[myId];
@@ -588,17 +588,20 @@ function DiscussionScreen({ state, myId }) {
   const [timeLeft, setTimeLeft] = useState("");
 
   useEffect(() => {
-    if (!discussionEndTime) return;
-    const updateTimer = () => {
-      const remaining = Math.max(0, discussionEndTime - Date.now());
+    if (discussionRemainingMs == null) return;
+    const update = () => {
+      const remaining = Math.max(
+        0,
+        discussionRemainingMs - (Date.now() - _receivedAt)
+      );
       const m = Math.floor(remaining / 60000);
       const s = Math.floor((remaining % 60000) / 1000);
       setTimeLeft(`${m}:${s.toString().padStart(2, "0")}`);
     };
-    updateTimer();
-    const interval = setInterval(updateTimer, 500);
+    update();
+    const interval = setInterval(update, 500);
     return () => clearInterval(interval);
-  }, [discussionEndTime]);
+  }, [discussionRemainingMs, _receivedAt]);
 
   const handleVote = (targetId) => {
     if (me?.isAlive) {
@@ -928,67 +931,62 @@ function GameOverScreen({ state, myId }) {
 export default function App() {
   const [screen, setScreen] = useState("landing"); // landing | create | join | game
   const [gameState, setGameState] = useState(null);
-  const myIdRef = useRef(null);
+  const [connected, setConnected] = useState(false);
 
   useEffect(() => {
     const s = getSocket();
 
-    s.on("connect", () => {
-      myIdRef.current = s.id;
-      // Attempt reconnection using saved token
+    const saveSession = ({ roomId, token }) => {
+      localStorage.setItem("mafia_room", roomId);
+      localStorage.setItem("mafia_token", token);
+      setScreen("game");
+    };
+    const onConnect = () => {
+      setConnected(true);
       const roomId = localStorage.getItem("mafia_room");
       const token = localStorage.getItem("mafia_token");
-      if (roomId && token) {
-        s.emit("rejoin_room", { roomId, token });
-      }
-    });
-
-    s.on("room_created", ({ roomId, token }) => {
-      localStorage.setItem("mafia_room", roomId);
-      localStorage.setItem("mafia_token", token);
-      setScreen("game");
-    });
-
-    s.on("room_joined", ({ roomId, token }) => {
-      localStorage.setItem("mafia_room", roomId);
-      localStorage.setItem("mafia_token", token);
-      setScreen("game");
-    });
-
-    s.on("rejoined", ({ roomId }) => {
-      setScreen("game");
-    });
-
-    s.on("rejoin_failed", () => {
+      if (roomId && token) s.emit("rejoin_room", { roomId, token });
+    };
+    const onDisconnect = () => setConnected(false);
+    const onRejoined = () => setScreen("game");
+    const onRejoinFailed = () => {
       localStorage.removeItem("mafia_room");
       localStorage.removeItem("mafia_token");
-    });
+      // Only bounce the player out if they were actually in a game.
+      setScreen((cur) => (cur === "game" ? "landing" : cur));
+      setGameState(null);
+    };
+    const onRoomUpdate = (state) =>
+      setGameState({ ...state, _receivedAt: Date.now() });
+    const onError = (e) => console.error("Socket error:", e.message);
 
-    s.on("room_update", (state) => {
-      setGameState(state);
-    });
+    s.on("connect", onConnect);
+    s.on("disconnect", onDisconnect);
+    s.on("room_created", saveSession);
+    s.on("room_joined", saveSession);
+    s.on("rejoined", onRejoined);
+    s.on("rejoin_failed", onRejoinFailed);
+    s.on("room_update", onRoomUpdate);
+    s.on("error", onError);
 
-    s.on("error", (e) => {
-      console.error("Socket error:", e.message);
-    });
-
-    s.on("disconnect", () => {
-      myIdRef.current = null;
-    });
+    // Connect on page load so a refresh can auto-rejoin the game.
+    if (!s.connected) s.connect();
+    else onConnect();
 
     return () => {
-      s.off("connect");
-      s.off("room_created");
-      s.off("room_joined");
-      s.off("rejoined");
-      s.off("rejoin_failed");
-      s.off("room_update");
-      s.off("error");
-      s.off("disconnect");
+      s.off("connect", onConnect);
+      s.off("disconnect", onDisconnect);
+      s.off("room_created", saveSession);
+      s.off("room_joined", saveSession);
+      s.off("rejoined", onRejoined);
+      s.off("rejoin_failed", onRejoinFailed);
+      s.off("room_update", onRoomUpdate);
+      s.off("error", onError);
     };
   }, []);
 
-  const myId = myIdRef.current || getSocket().id;
+  // Stable player id comes from the server, not the socket id.
+  const myId = gameState?.myId;
 
   if (screen === "landing")
     return (
@@ -1018,6 +1016,24 @@ export default function App() {
 
     return (
       <div className="app">
+        {!connected && (
+          <div
+            style={{
+              position: "fixed",
+              top: 0,
+              left: 0,
+              right: 0,
+              padding: 8,
+              textAlign: "center",
+              background: "var(--red)",
+              color: "#fff",
+              fontSize: "0.8rem",
+              zIndex: 100,
+            }}
+          >
+            Connection lost — reconnecting…
+          </div>
+        )}
         {phase === "lobby" && <LobbyScreen state={gameState} myId={id} />}
         {phase === "role_reveal" && <RoleRevealScreen state={gameState} myId={id} />}
         {phase === "night_mafia" && <NightMafiaScreen state={gameState} myId={id} />}
